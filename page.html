@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Adda: talk to a stranger</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef0fb;--card:#fff;--ink:#1b1c3a;--soft:#62658a;--main:#3d3bbd;--sun:#ffc43d}
+@media(prefers-color-scheme:dark){:root{--bg:#13142b;--card:#202246;--ink:#eef0ff;--soft:#a5a8cf;--main:#7d7bff}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:560px;height:100dvh;margin:auto;display:flex;flex-direction:column;padding:12px;gap:10px}
+header{display:flex;align-items:center;gap:8px}
+header b{font-size:1.5rem;color:var(--main)}
+header span{margin-right:auto;color:var(--soft);font-size:.85rem}
+button,input{font:inherit;border:0;border-radius:22px;padding:10px 16px}
+button{background:var(--main);color:#fff;cursor:pointer}
+button:disabled{opacity:.45}
+button.alt{background:var(--card);color:var(--ink)}
+:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+p{margin:0;padding:8px 14px;border-radius:18px;max-width:82%;overflow-wrap:anywhere;white-space:pre-wrap}
+.in{background:var(--card);align-self:flex-start;border-bottom-left-radius:4px}
+.out{background:var(--sun);color:#1b1c3a;align-self:flex-end;border-bottom-right-radius:4px}
+.sys{align-self:center;text-align:center;color:var(--soft);font-size:.9rem}
+#gate{margin:auto;text-align:center;display:grid;gap:16px;justify-items:center}
+#gate h1{font-size:2.3rem;line-height:1.15;margin:0}
+#typing{height:1.2em;color:var(--soft);font-size:.85rem}
+form{display:flex;gap:8px}
+input[type=text],#text{flex:1;min-width:0;background:var(--card);color:var(--ink)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><b>Adda</b><span id="online"></span>
+<button class="alt" id="report" disabled>Report</button>
+<button class="alt" id="block" disabled>Block</button>
+<button class="alt" id="end" disabled>End</button></header>
+<section id="gate">
+<h1>Say hi to someone you’ve never met</h1>
+<label><input type="checkbox" id="age"> I am 18 or older and will be respectful</label>
+<button id="start" disabled>Start chatting</button>
+<small>Never share your address, passwords or money.</small>
+</section>
+<div id="log" hidden aria-live="polite"></div>
+<div id="typing"></div>
+<form id="form" hidden>
+<button type="button" id="next">Next</button>
+<input id="text" maxlength="500" placeholder="Type a message" autocomplete="off">
+<button id="go" disabled>Send</button>
+</form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let ws, timer, lastTyped = 0;
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const cid = load("cid", null) || Math.random().toString(36).slice(2) + Date.now().toString(36);
+save("cid", cid);
+let blocked = load("blocked", []);
+const tx = o => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+function add(text, cls) {
+  const p = document.createElement("p");
+  p.className = cls; p.textContent = text;
+  $("log").append(p); $("log").scrollTop = $("log").scrollHeight;
+}
+function live(on) {
+  for (const id of ["report", "block", "end", "go"]) $(id).disabled = !on;
+  $("typing").textContent = "";
+}
+const find = () => { live(false); $("log").textContent = ""; tx({ t: "find", cid, blocked }); };
+function connect() {
+  ws = new WebSocket(location.origin.replace("http", "ws") + "/ws");
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.t === "count") $("online").textContent = "● " + m.n + " online";
+    if (m.t === "waiting") add("Looking for a stranger…", "sys");
+    if (m.t === "matched") { $("log").textContent = ""; live(true); add("You’re connected. Say hi!", "sys"); }
+    if (m.t === "msg") { $("typing").textContent = ""; add(m.body, "in"); }
+    if (m.t === "mine") add(m.body, "out");
+    if (m.t === "note") add(m.body, "sys");
+    if (m.t === "typing") {
+      $("typing").textContent = "Stranger is typing…";
+      clearTimeout(timer); timer = setTimeout(() => $("typing").textContent = "", 1800);
+    }
+    if (m.t === "ended" || m.t === "stopped") { live(false); add("Chat ended. Tap Next to meet someone new.", "sys"); }
+    if (m.t === "blocked") { blocked = [...blocked, m.cid].slice(-30); save("blocked", blocked); }
+    if (m.t === "banned") add("You were reported several times. Try again after 24 hours.", "sys");
+  };
+  ws.onclose = () => {
+    live(false); add("Connection lost. Reconnecting… then tap Next.", "sys");
+    setTimeout(connect, 2000);
+  };
+}
+connect();
+setInterval(() => tx({ t: "count" }), 20000);
+$("age").onchange = e => $("start").disabled = !e.target.checked;
+$("start").onclick = () => {
+  if (!ws || ws.readyState !== 1) return;
+  $("gate").hidden = true; $("log").hidden = $("form").hidden = false; find();
+};
+$("next").onclick = find;
+$("end").onclick = () => tx({ t: "end" });
+$("block").onclick = () => tx({ t: "block" });
+$("report").onclick = () => tx({ t: "report" });
+$("text").oninput = () => { if (Date.now() - lastTyped > 1000) { lastTyped = Date.now(); tx({ t: "typing" }); } };
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const body = $("text").value.trim();
+  if (body && !$("go").disabled) { tx({ t: "msg", body }); $("text").value = ""; }
+};
+</script>
+</body>
+</html>
